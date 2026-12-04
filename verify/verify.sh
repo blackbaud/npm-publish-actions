@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
-# Gate for npm publishing. Makes GitHub API calls and fetches the tagged commit object to check its
-# signature; never checks out or runs repository code. Needs curl, gpg, git, gh and jq.
+# Gate for npm publishing. Runs on a tag push or on a workflow_dispatch of the default branch.
+# Makes GitHub API calls and fetches the tagged commit object to check its signature; never checks
+# out or runs repository code. Needs curl, gpg, git, gh and jq.
 #
 # Environment: GH_TOKEN, DEFAULT_BRANCH, plus the standard GITHUB_* variables.
-# Writes name, version, publish and publish-types to GITHUB_OUTPUT, plus node-version when either
-# publish flag is true.
+# Writes name, version, publish, publish-types and trust-check to GITHUB_OUTPUT, plus node-version
+# when either publish flag is true on a tag push. A workflow_dispatch writes trust-check=true and an
+# empty version, and stops after the internal-package checks.
 set -euo pipefail
 fail() { echo "::error::$*"; exit 1; }
 repo=$GITHUB_REPOSITORY sha=$GITHUB_SHA tag=$GITHUB_REF_NAME
 
-[[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_TYPE == tag ]] \
-  || fail "Run this on a tag push, not a $GITHUB_EVENT_NAME of a $GITHUB_REF_TYPE."
+trust_check=false
+if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+  trust_check=true
+  [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]] \
+    || fail "A trust-check dispatch runs only on $DEFAULT_BRANCH, not $GITHUB_REF_NAME."
+else
+  [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_TYPE == tag ]] \
+    || fail "Run this on a tag push or a workflow_dispatch, not a $GITHUB_EVENT_NAME of a $GITHUB_REF_TYPE."
+fi
 
 # 1. The tag is exactly the package.json version (template: "Enforce matching versions").
 manifest=$(gh api "repos/$repo/contents/package.json?ref=$sha" --jq .content | base64 -d)
@@ -19,7 +28,7 @@ version=$(jq -r .version <<<"$manifest")
 # A valid npm name also can't carry a newline into GITHUB_OUTPUT.
 [[ $name =~ ^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$ ]] \
   || fail "package.json name '$name' is not a valid npm package name."
-[[ $tag == "$version" ]] || fail "Tag $tag does not match package.json version $version."
+[[ $trust_check == true || $tag == "$version" ]] || fail "Tag $tag does not match package.json version $version."
 
 # 2. Each pipelineSettings flag publishes its own package, independent of the other.
 #    Both default to false (template: "Set global npm publish variables").
@@ -28,9 +37,10 @@ publish=$(flag publishToNPM)
 publish_types=$(flag publishTypesToNPM)
 {
   echo "name=$name"
-  echo "version=$version"
+  if [[ $trust_check == true ]]; then echo "version="; else echo "version=$version"; fi
   echo "publish=$publish"
   echo "publish-types=$publish_types"
+  echo "trust-check=$trust_check"
 } >> "$GITHUB_OUTPUT"
 if [[ $publish != true && $publish_types != true ]]; then
   echo "::notice::Neither publishToNPM nor publishTypesToNPM is true for $name. Nothing to do."
@@ -46,6 +56,13 @@ internal=$(jq -r '[(.dependencies, .devDependencies, .peerDependencies, .optiona
                             or (.value | tostring | startswith("npm:@blackbaud-internal/")))
                    | .key] | unique | join(", ")' <<<"$manifest")
 [[ -z $internal ]] || fail "$name depends on @blackbaud-internal packages, which npmjs.org consumers can't install: $internal."
+
+# A trust-check dispatch publishes 0.0.0-trust placeholders, so the PR, signature and check gates
+# for a release don't apply.
+if [[ $trust_check == true ]]; then
+  echo "::notice::Trust-check dispatch for $name: publishes 0.0.0-trust placeholders."
+  exit 0
+fi
 
 # 4. The build's Node version from .nvmrc (template "Setup Node") is 22 or 24, or an exact version
 #    that satisfies ^22.23.5 || ^24.22.3. setup-node resolves a bare major to that line's newest

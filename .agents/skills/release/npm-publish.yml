@@ -2,12 +2,16 @@
 # - Do not rename: npm trusted publishing matches this filename.
 # - Changes need approval from @blackbaud/skyux-maintainers.
 # - Job permissions and the environment live here, because actions can't set them.
+# - A manual run of the default branch publishes a 0.0.0-trust.<run>.<attempt> package under
+#   the trust-check dist-tag, to validate a new trusted publisher.
 name: npm-publish
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'trust-check' || github.ref_name }}
 
 on:
   push:
     tags:
       - '*.*.*'
+  workflow_dispatch:
 
 permissions: {}
 
@@ -25,13 +29,14 @@ jobs:
       publish: ${{ steps.verify.outputs.publish }}
       publish-types: ${{ steps.verify.outputs.publish-types }}
       node-version: ${{ steps.verify.outputs.node-version }}
+      trust-check: ${{ steps.verify.outputs.trust-check }}
     steps:
       - id: verify
         uses: blackbaud/npm-publish-actions/verify@RELEASE_SHA # RELEASE_TAG
 
   build:
     needs: verify
-    if: needs.verify.outputs.publish == 'true' || needs.verify.outputs.publish-types == 'true'
+    if: needs.verify.outputs.trust-check != 'true' && (needs.verify.outputs.publish == 'true' || needs.verify.outputs.publish-types == 'true')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -46,11 +51,18 @@ jobs:
 
   publish:
     needs: [verify, build]
+    if: >-
+      !cancelled()
+      && needs.verify.result == 'success'
+      && (needs.verify.outputs.publish == 'true' || needs.verify.outputs.publish-types == 'true')
+      && (needs.build.result == 'success'
+          || (needs.verify.outputs.trust-check == 'true' && needs.build.result == 'skipped'))
     runs-on: ubuntu-24.04
     environment: npm-publish
-    # One publish at a time across all of this repo's tags, so each one picks its dist-tag from
-    # the versions already on npm. GitHub keeps one pending job per group and cancels an older
-    # pending one; re-run a canceled publish job once the others finish.
+    # One publish at a time across all of this repo's tags and trust-check runs, so each one picks
+    # its dist-tag from the versions already on npm. GitHub keeps one pending job per group and
+    # cancels an older pending one, whether a tag or a trust-check run; re-run a canceled publish
+    # job once the others finish.
     concurrency:
       group: npm-publish-${{ github.repository }}
       cancel-in-progress: false
@@ -63,3 +75,4 @@ jobs:
           version: ${{ needs.verify.outputs.version }}
           publish: ${{ needs.verify.outputs.publish }}
           publish-types: ${{ needs.verify.outputs.publish-types }}
+          trust-check: ${{ needs.verify.outputs.trust-check }}
