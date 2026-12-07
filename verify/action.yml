@@ -4,6 +4,8 @@ description: >-
   branch or a <major>.x.x branch whose check runs all passed, that the tag equals the package.json
   version, that nothing depends on @blackbaud-internal packages, that .nvmrc names a supported
   Node version, and which packages pipelineSettings publish.
+  A workflow_dispatch of the default branch skips the PR gates and approves only placeholder
+  publishes.
   Uses GitHub API calls plus a fetch of the tagged commit object to verify its signature with
   git verify-commit; never checks out or runs repository code.
 
@@ -19,7 +21,7 @@ outputs:
     description: Package name from package.json.
     value: ${{ steps.verify.outputs.name }}
   version:
-    description: Package version from package.json (equal to the tag).
+    description: Package version from package.json (equal to the tag). Empty on a trust-check run.
     value: ${{ steps.verify.outputs.version }}
   publish:
     description: '"true" when pipelineSettings.publishToNPM is true.'
@@ -27,8 +29,11 @@ outputs:
   publish-types:
     description: '"true" when pipelineSettings.publishTypesToNPM is true.'
     value: ${{ steps.verify.outputs.publish-types }}
+  trust-check:
+    description: '"true" on a workflow_dispatch run, which publishes placeholder 0.0.0-trust versions instead of a release.'
+    value: ${{ steps.verify.outputs.trust-check }}
   node-version:
-    description: Node version the build uses, from .nvmrc (22 without one). Set when publish or publish-types is true.
+    description: Node version the build uses, from .nvmrc (22 without one). Set when publish or publish-types is true on a tag push.
     value: ${{ steps.verify.outputs.node-version }}
 
 runs:
